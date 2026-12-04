@@ -1,6 +1,7 @@
 package org.moontechlab.selenetv
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.moontechlab.selenetv.screen.AppNavHost
+import org.moontechlab.selenetv.screen.player.PlaybackBus
 import org.moontechlab.selenetv.server.RemoteControlServer
 import org.moontechlab.selenetv.service.AppDataService
 import org.moontechlab.selenetv.service.AuthHelper
@@ -82,6 +84,31 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+
+        // 手机一键推送：写入待播总线，并把本任务拉到前台。
+        // 电视可能停在首页、甚至已切到别的 App —— 不拉前台就是「收到了但看不见」。
+        // 用 applicationContext 而非 this：本回调是单例持有，捕获 Activity 会在其销毁后泄漏；
+        // 拉前台本身只需要一个 Context，配合 NEW_TASK 即可（Activity 已声明 singleTop，
+        // 复用同一实例，HomeScreen 的 Compose 状态不会被重建）。
+        val appContext = applicationContext
+        RemoteControlServer.setPushCallback { req ->
+            PlaybackBus.post(req)
+            mainHandler.post {
+                try {
+                    appContext.startActivity(
+                        Intent(appContext, MainActivity::class.java).apply {
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            )
+                        }
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "拉起前台失败（推送仍会写入总线，回到前台后起播）", e)
+                }
+            }
+            true
         }
 
         setContent {

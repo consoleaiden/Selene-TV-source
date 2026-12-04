@@ -9,20 +9,33 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import org.moontechlab.selenetv.model.PushRequest
 import java.net.ServerSocket
 
 /**
  * 遥控器 Web 服务器 (Ktor 实现)
+ *
+ * 同时承担「手机一键推送」的接收端：手机端 POST /api/push 一条 m3u8 链接，
+ * 这里解析成 [PushRequest] 后交给 [pushCallback]，由 MainActivity 写入 PlaybackBus。
  */
 object RemoteControlServer {
     private const val TAG = "RemoteControlServer"
     private const val START_PORT = 28256
     private const val MAX_PORT_ATTEMPTS = 100
 
+    /** 推送请求体解析器：容忍手机端多带字段、少带字段（都有默认值）。 */
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        encodeDefaults = false
+    }
+
     private var server: ApplicationEngine? = null
     private var currentPort: Int = START_PORT
     private var keyEventCallback: ((Int) -> Unit)? = null
     private var textInputCallback: ((String) -> Unit)? = null
+    private var pushCallback: ((PushRequest) -> Boolean)? = null
 
     fun getPort(): Int = currentPort
 
@@ -38,12 +51,21 @@ object RemoteControlServer {
     }
 
     /**
+     * 注册推送接收回调。返回 true 表示已受理（播放请求已入队），false 表示当前无法受理
+     * （例如 App 还没初始化完），手机端会据此提示失败而不是误报成功。
+     */
+    fun setPushCallback(callback: (PushRequest) -> Boolean) {
+        pushCallback = callback
+    }
+
+    /**
      * 清空遥控回调。MainActivity 在 onDestroy（非配置变更）时调用，
      * 否则本单例会一直持有已销毁的 Activity（回调 lambda 捕获了 Activity）造成泄漏。
      */
     fun clearCallbacks() {
         keyEventCallback = null
         textInputCallback = null
+        pushCallback = null
     }
 
     fun start(): Boolean {
@@ -85,6 +107,13 @@ object RemoteControlServer {
         }
     }
 
+    /** 统一的推送响应体：手机端只看 success/code，msg 用于失败提示文案。 */
+    private fun pushResult(success: Boolean, msg: String): String = buildJsonObject {
+        put("success", success)
+        put("code", if (success) 0 else 1)
+        put("msg", msg)
+    }.toString()
+
     private fun Application.configureRouting() {
         routing {
             get("/") { call.respondRedirect("/remote_control") }
@@ -119,6 +148,61 @@ object RemoteControlServer {
             }
             get("/api/ping") {
                 call.respondText("""{"pong":true}""", ContentType.Application.Json)
+            }
+            /**
+             * 手机端「一键推送」：POST 一条 m3u8 链接，电视端强制起播。
+             *
+             * 请求体 JSON（见 [PushRequest]），成功返回 200 + {"success":true,"code":0}，
+             * 失败返回 400/503 + {"success":false,"code":1,"msg":"..."}。
+             * 用同步返回而不是 202：手机端需要明确知道「电视收到了」还是「电视没开」，
+             * 否则用户只能靠盯着电视猜。
+             */
+            post("/api/push") {
+                val raw = try {
+                    call.receiveText()
+                } catch (e: Exception) {
+                    Log.w(TAG, "push: 读取请求体失败", e)
+                    call.respondText(
+                        pushResult(false, "bad_body"),
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+
+                val req = try {
+                    json.decodeFromString<PushRequest>(raw)
+                } catch (e: Exception) {
+                    Log.w(TAG, "push: JSON 解析失败 ${e.message}")
+                    call.respondText(
+                        pushResult(false, "bad_json"),
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+
+                if (!req.isValid) {
+                    Log.w(TAG, "push: 链接无效 '${req.url.take(64)}'")
+                    call.respondText(
+                        pushResult(false, "bad_url"),
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+
+                val accepted = pushCallback?.invoke(req) ?: false
+                // 日志脱敏：只留 scheme://host/path，丢弃 query（可能含播放 token）
+                Log.i(
+                    TAG,
+                    "push: url=${req.url.substringBefore('?')} title=${req.title} accepted=$accepted",
+                )
+                call.respondText(
+                    pushResult(accepted, if (accepted) "ok" else "no_receiver"),
+                    ContentType.Application.Json,
+                    if (accepted) HttpStatusCode.OK else HttpStatusCode.ServiceUnavailable,
+                )
             }
         }
     }

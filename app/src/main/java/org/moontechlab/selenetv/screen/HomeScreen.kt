@@ -57,6 +57,25 @@ fun HomeScreen(navController: androidx.navigation.NavController) {
 
     var liveLaunch by remember { mutableStateOf<org.moontechlab.selenetv.screen.player.LiveLaunch?>(null) }
 
+    // 手机推送的播放页参数（null = 当前没有推送播放）
+    var pushLaunch by remember { mutableStateOf<org.moontechlab.selenetv.screen.player.PlayerLaunch?>(null) }
+
+    // 手机「一键推送」：收到请求立刻强制接管播放。
+    // 关键点：先关掉详情页与直播页 —— 推送播放页是独立 Dialog，若下层还留着另一套播放器，
+    // 两个实例会同时出声，且白占一个硬件解码器。
+    val pushReq by org.moontechlab.selenetv.screen.player.PlaybackBus.request.collectAsState()
+    LaunchedEffect(pushReq?.ts) {
+        val req = pushReq ?: return@LaunchedEffect
+        if (req.isValid) {
+            detailEntry = null
+            liveLaunch = null
+            pushLaunch = buildPushLaunch(req)
+        }
+        // consume 必须放在所有状态写入之后：它会把 key（ts）变成 null，
+        // 从而取消并重建本 LaunchedEffect，提前调用会让后面的赋值执行不到。
+        org.moontechlab.selenetv.screen.player.PlaybackBus.consume()
+    }
+
     // 详情关闭后把焦点确定性还原到来源卡片
     val detailReturn = remember { DetailReturnFocusState() }
 
@@ -139,7 +158,7 @@ fun HomeScreen(navController: androidx.navigation.NavController) {
     
     // 当焦点不在 TabSwitcher 时，拦截返回键，滚动到顶部并聚焦 TabSwitcher
     // （详情覆盖层打开时由 DetailScreen 自己的 BackHandler 处理，这里禁用）
-    BackHandler(enabled = detailEntry == null && liveLaunch == null && !isTabSwitcherFocused) {
+    BackHandler(enabled = detailEntry == null && liveLaunch == null && pushLaunch == null && !isTabSwitcherFocused) {
         coroutineScope.launch {
             scrollState.animateScrollTo(0)
         }
@@ -147,7 +166,7 @@ fun HomeScreen(navController: androidx.navigation.NavController) {
     }
 
     // 当焦点在 TabSwitcher 且不在首页时，拦截返回键，切换到首页
-    BackHandler(enabled = detailEntry == null && liveLaunch == null && isTabSwitcherFocused && selectedTabId != "home") {
+    BackHandler(enabled = detailEntry == null && liveLaunch == null && pushLaunch == null && isTabSwitcherFocused && selectedTabId != "home") {
         selectedTabId = "home"
     }
     
@@ -384,7 +403,69 @@ fun HomeScreen(navController: androidx.navigation.NavController) {
                 LivePlayerScreen(launch = launch, onExit = { liveLaunch = null })
             }
         }
+
+        // 手机推送播放层：用 Dialog 建立独立焦点域（照 DetailScreen 里播放页的写法）。
+        // 不能直接作为 Box 的兄弟节点 —— 首页根是 focusGroup(exit=Cancel)，兄弟节点抢不到焦点，
+        // 方向键会全部失效；Dialog 是独立窗口，焦点天然隔离。
+        // dismissOnBackPress=false：返回键的分层逻辑（收面板 / 隐控制条 / 二次确认退出）
+        // 由 PlayerScreen 自己的 BackHandler 处理，不让 Dialog 默认消费掉。
+        pushLaunch?.let { launch ->
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { pushLaunch = null },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false,
+                ),
+            ) {
+                // key(launch)：换一条推送时重建 PlayerScreen。否则 remember 住的 controller
+                // 会沿用旧实例（VideoPlayer 的 remember 没有 key），画面不会切到新链接。
+                key(launch) {
+                    org.moontechlab.selenetv.screen.player.PlayerScreen(
+                        launch = launch,
+                        onExit = { pushLaunch = null },
+                    )
+                }
+            }
+        }
     }
+}
+
+/**
+ * 把手机推送请求合成为「单源单集」的播放页参数，直接复用现有 [org.moontechlab.selenetv.screen.player.PlayerScreen]。
+ *
+ * 用合成 SearchResult 而不是给播放页加一套「外部链接」分支，是为了让播放页内部的
+ * 进度条 / 焦点模型 / 面板逻辑完全不用改 —— 单源单集时换源托盘只有一个选项、
+ * 「下一集」自动禁用，天然退化成"只能播这一个链接"。
+ *
+ * source 固定 "push"：PlayProgressReporter 据此跳过播放记录落库，避免手机推来的内容
+ * 混进历史与收藏。
+ */
+private fun buildPushLaunch(
+    req: org.moontechlab.selenetv.model.PushRequest,
+): org.moontechlab.selenetv.screen.player.PlayerLaunch {
+    val title = req.title.ifBlank { "手机推送" }
+    val item = org.moontechlab.selenetv.model.SearchResult(
+        id = "push_${req.ts}",
+        title = title,
+        poster = req.poster,
+        episodes = listOf(req.url),
+        episodesTitles = listOf("推送"),
+        source = org.moontechlab.selenetv.screen.player.PUSH_SOURCE,
+        sourceName = "手机推送",
+    )
+    return org.moontechlab.selenetv.screen.player.PlayerLaunch(
+        title = title,
+        heroInfo = null,
+        sources = listOf(item),
+        selectedSourceKey = org.moontechlab.selenetv.screen.detail.sourceKey(item),
+        episodeIndex = 0,
+        startPositionMs = req.positionMs.coerceAtLeast(0L),
+        // 推送的是一次性链接，真实时长由播放器回填，这里只给播放页的初始占位值
+        durationMs = 45 * 60 * 1000L,
+        tmdbRef = null,
+        userAgent = req.userAgent,
+    )
 }
 
 @Preview(device = Devices.TV_1080p)

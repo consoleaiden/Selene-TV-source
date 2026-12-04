@@ -29,6 +29,14 @@ data class PlayerLaunch(
     val durationMs: Long = 45 * 60 * 1000L,
     /** TMDB 媒体引用（用于片头/片尾跳过等需要 TMDB ID 的功能）。可为空（未配 key 或解析失败）。 */
     val tmdbRef: org.moontechlab.selenetv.model.TmdbMediaRef? = null,
+    /**
+     * 播放请求 UA。null = 用播放器默认。
+     *
+     * 手机「一键推送」会把手机端的浏览器 UA 一起带过来：源站常按 UA 防盗链
+     * （手机端 PlayHeaders 注释里有实测，默认 UA 直接 403），不带头推过去大概率播不出来。
+     * 站内点播/直播走各自原有的 UA 来源，保持 null 即可。
+     */
+    val userAgent: String? = null,
 ) {
     val selectedSource: SearchResult?
         get() = sources.firstOrNull { sourceKey(it) == selectedSourceKey }

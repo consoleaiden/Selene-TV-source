@@ -78,6 +78,13 @@ private const val AUTO_HIDE_MS = 5_000L
 private const val BACK_EXIT_WINDOW_MS = 2_000L
 
 /**
+ * 手机「一键推送」合成源的标识。
+ * 与 HomeScreen.buildPushLaunch 里合成的 SearchResult.source 保持一致：
+ * 播放页据此跳过 m3u8 代理，PlayProgressReporter 据此跳过播放记录落库。
+ */
+const val PUSH_SOURCE = "push"
+
+/**
  * 全屏播放页（UI 外壳），布局参照 Apple TV 播放器：
  * 全幅画面 + 底部极简控制（大标题、纯白细进度条、左侧已播时间、右侧「结束时刻 · 剩余」）。
  *
@@ -97,7 +104,7 @@ fun PlayerScreen(launch: PlayerLaunch, onExit: () -> Unit, modifier: Modifier = 
     // MainActivity.dispatchKeyEvent，故 5021ed4 的 Activity 级 BACK 自管对这里失效。BackHandler 绑定的是
     // Dialog 自身的 onBackPressedDispatcher，下方 root 直接拦截 BACK 手动驱动它（见 onPreviewKeyEvent 注释）。
     val backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    val controller: VideoPlayer = remember { PlayerFactory.create(context) }
+    val controller: VideoPlayer = remember { PlayerFactory.create(context, launch.userAgent) }
     val reporter = remember { PlayProgressReporter() }
 
     // 播放页处于独立 Dialog 窗口（见 DetailScreen 用 Dialog 隔离焦点域）。Compose Dialog 在
@@ -277,7 +284,10 @@ fun PlayerScreen(launch: PlayerLaunch, onExit: () -> Unit, modifier: Modifier = 
         val src = launch.sources.firstOrNull { sourceKey(it) == currentSourceKey } ?: launch.selectedSource
         val raw = src?.episodes?.getOrNull(index) ?: return
         scope.launch {
-            val proxy = org.moontechlab.selenetv.service.AppDataService.getM3u8ProxyUrl()
+            // 推送来的外链是手机端已验证能播的地址，不套 m3u8 代理：
+            // 代理一般只服务站内源，多套一跳反而可能把地址弄坏。
+            val proxy = if (src?.source == PUSH_SOURCE) "" else
+                org.moontechlab.selenetv.service.AppDataService.getM3u8ProxyUrl()
             controller.load(PlayProgress.buildPlayUrl(raw, proxy), startMs)
         }
     }

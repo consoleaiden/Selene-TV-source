@@ -25,6 +25,9 @@ class PlayProgressReporter {
         durationMs: Long,
         force: Boolean,
     ) {
+        // 手机推送内容不落播放记录：它不是站内条目，写进历史/续看列表只会变成一条
+        // 点不开的脏数据（source 不存在于任何订阅源里）。
+        if (source.source == PUSH_SOURCE) return
         val now = System.currentTimeMillis()
         if (!PlayProgress.shouldSave(force, positionMs, lastSavedPositionMs, now - lastSaveAtMs)) return
         lastSavedPositionMs = positionMs
