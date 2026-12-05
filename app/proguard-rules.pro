@@ -47,14 +47,7 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# ---- Ktor ----
--keep class io.ktor.** { *; }
--dontwarn io.ktor.**
--keep class io.netty.** { *; }
--dontwarn io.netty.**
-# Ktor-Netty 传递依赖的可选日志/调试集成，运行时不需要（仅被反射引用）
--dontwarn org.slf4j.**
--dontwarn reactor.blockhound.**
+# 遥控/推送服务已改为 JDK 原生 ServerSocket，不再需要 Ktor/Netty 的 keep/dontwarn。
 
 # ---- Coil ----
 -dontwarn coil.**

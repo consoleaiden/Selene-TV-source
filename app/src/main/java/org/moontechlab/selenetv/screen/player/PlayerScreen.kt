@@ -107,17 +107,49 @@ fun PlayerScreen(launch: PlayerLaunch, onExit: () -> Unit, modifier: Modifier = 
     val controller: VideoPlayer = remember { PlayerFactory.create(context, launch.userAgent) }
     val reporter = remember { PlayProgressReporter() }
 
-    // 播放页处于独立 Dialog 窗口（见 DetailScreen 用 Dialog 隔离焦点域）。Compose Dialog 在
-    // usePlatformDefaultWidth=false 下只把窗口宽度设为 MATCH_PARENT，高度仍按内容测量——真机上该高度会
-    // 短于屏幕（窗口顶对齐），底部留出一条空隙，透出下层详情页内容（模拟器恰好把窗口测满，故难复现）。
-    // 这里把 Dialog 窗口高度强制为 MATCH_PARENT，让其铺满整屏、消除底部空隙，从根上杜绝漏出。
+    // 播放页处于独立 Dialog 窗口（DetailScreen / HomeScreen 推送播放都用 Dialog 隔离焦点域）。
+    // 两件必须在这里做的事：
+    // 1) Compose Dialog 在 usePlatformDefaultWidth=false 下只保证宽度 MATCH_PARENT，高度仍按内容测量，
+    //    真机上可能短于屏幕而透出底层 UI；这里沿 View 父链找到真正的 DialogWindowProvider，强制整屏。
+    //    同时在播放器展示期间隐藏系统栏：真机机顶盒本来没有状态栏，MuMu 手机模拟器有，
+    //     hiding 后视频才能真正铺满模拟器屏幕；关闭播放器时恢复。
+    // 2) 网络遥控按键不能只走 Activity.dispatchKeyEvent——那只进主窗口，送不到 Dialog 焦点树，
+    //    方向键会继续控制底层首页导航。挂载期间把按键分发器注册给 MainActivity 的网络回调优先使用。
     val dialogView = LocalView.current
+    val dialogKeySink: (android.view.KeyEvent) -> Boolean = { event ->
+        runCatching { dialogView.rootView.dispatchKeyEvent(event) }.getOrDefault(false)
+    }
     DisposableEffect(dialogView) {
-        (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.setLayout(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-        )
-        onDispose {}
+        var current: Any? = dialogView.parent
+        var dialogWindow: android.view.Window? = null
+        while (current != null && dialogWindow == null) {
+            if (current is androidx.compose.ui.window.DialogWindowProvider) {
+                dialogWindow = current.window
+            }
+            current = (current as? android.view.ViewParent)?.parent
+        }
+        dialogWindow?.apply {
+            setLayout(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN or
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            )
+        }
+        RemoteKeySink.register(dialogKeySink)
+        onDispose {
+            RemoteKeySink.unregister(dialogKeySink)
+            // 若同一次重组里旧的详情播放器让位给新的推送播放器，新 sink 已注册，
+            // 此时不能清掉新播放器窗口刚加上的全屏标志。
+            if (!RemoteKeySink.hasSink()) {
+                dialogWindow?.clearFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                )
+            }
+        }
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
@@ -204,6 +236,13 @@ fun PlayerScreen(launch: PlayerLaunch, onExit: () -> Unit, modifier: Modifier = 
     var danmakuClearTick by remember { mutableIntStateOf(0) }
 
     fun wake() { controlsVisible = true; interactionTick++ }
+
+    // 遥控器长按快进：把当前播放器注册给服务端，由服务端按倍速表直接驱动 seek。
+    // 不在 UI 侧起协程，避免任何组合层改动影响焦点/全屏（那些是已验证正常的行为）。
+    DisposableEffect(controller) {
+        ActivePlayer.register(controller, ::wake)
+        onDispose { ActivePlayer.unregister(controller) }
+    }
 
     // 统一保存入口：仅在本源成功起播过（hasStarted）时才落记录——死链/未起播不存。
     fun saveProgress(force: Boolean) {

@@ -79,8 +79,7 @@ android {
     packaging {
         resources {
             excludes += listOf(
-                "META-INF/INDEX.LIST",
-                "META-INF/io.netty.versions.properties"
+                "META-INF/INDEX.LIST"
             )
         }
     }
@@ -132,11 +131,9 @@ dependencies {
     implementation(libs.androidx.profileinstaller)
     baselineProfile(project(":baselineprofile"))
 
-    // Ktor Server
-    implementation("io.ktor:ktor-server-core:2.3.12")
-    implementation("io.ktor:ktor-server-netty:2.3.12")
-    implementation("io.ktor:ktor-server-html-builder:2.3.12")
-    
+    // 遥控/推送服务用 JDK 原生 ServerSocket 实现（见 RemoteControlServer），
+    // 不引入 Ktor/Netty：定制机顶盒固件上 Netty 的 NIO 依赖可能抛 Error 导致服务起不来。
+
     // QRCode
     implementation("io.github.g0dkar:qrcode-kotlin:4.2.0")
     testImplementation(libs.junit)

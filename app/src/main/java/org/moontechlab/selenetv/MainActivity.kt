@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.moontechlab.selenetv.screen.AppNavHost
 import org.moontechlab.selenetv.screen.player.PlaybackBus
+import org.moontechlab.selenetv.screen.player.RemoteKeySink
 import org.moontechlab.selenetv.server.RemoteControlServer
 import org.moontechlab.selenetv.service.AppDataService
 import org.moontechlab.selenetv.service.AuthHelper
@@ -59,12 +60,22 @@ class MainActivity : ComponentActivity() {
         // 设置遥控器按键回调
         RemoteControlServer.setKeyEventCallback { keyCode ->
             mainHandler.post {
-                if (keyCode == KeyEvent.KEYCODE_BACK) {
-                    // 返回键使用 onBackPressedDispatcher
-                    onBackPressedDispatcher.onBackPressed()
-                } else {
-                    dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-                    dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+                val up = KeyEvent(KeyEvent.ACTION_UP, keyCode)
+
+                // 播放页是独立 Dialog 窗口：Activity.dispatchKeyEvent 只送主窗口，方向键会落到
+                // 底层首页导航。播放页挂载期间优先把按键送进它的焦点树；未消费才走原来的主窗口路径。
+                // DOWN/UP 都发，不能因 DOWN 已消费就短路掉 UP，否则按键状态会卡住。
+                val downConsumed = RemoteKeySink.dispatch(down)
+                val upConsumed = RemoteKeySink.dispatch(up)
+                if (!downConsumed && !upConsumed) {
+                    if (keyCode == KeyEvent.KEYCODE_BACK) {
+                        // 返回键使用 onBackPressedDispatcher
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        dispatchKeyEvent(down)
+                        dispatchKeyEvent(up)
+                    }
                 }
             }
         }
