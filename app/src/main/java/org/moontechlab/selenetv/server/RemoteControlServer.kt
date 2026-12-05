@@ -37,10 +37,24 @@ object RemoteControlServer {
     private var textInputCallback: ((String) -> Unit)? = null
     private var pushCallback: ((PushRequest) -> Boolean)? = null
 
+    /** 最近一次启动失败的简短原因，成功启动后清空。设置页直接展示，避免真机无 adb 时无法定位。 */
+    @Volatile
+    private var lastError: String? = null
+
     fun getPort(): Int = currentPort
 
     /** 服务是否已真正启动（供设置页展示状态 / 自检入口使用）。 */
     fun isRunning(): Boolean = server != null
+
+    /** 最近一次启动失败原因；null 表示当前无已知错误。 */
+    fun getLastError(): String? = lastError
+
+    /** 最近一次失败原因的简短展示（去掉异常类名噪音），供设置页直接显示。 */
+    fun getLastErrorBrief(): String? = lastError?.let { err ->
+        val type = err.substringBefore(":")
+        val detail = err.substringAfter(":", err)
+        "$type · $detail"
+    }
 
     fun setKeyEventCallback(callback: (Int) -> Unit) {
         keyEventCallback = callback
@@ -68,12 +82,20 @@ object RemoteControlServer {
         pushCallback = null
     }
 
+    /**
+     * 启动服务。加 @Synchronized：Application 的后台线程与设置页自检线程可能同时调用，
+     * 不加锁会各自跑到同一个端口，一个绑定成功一个失败，currentPort 被写成未绑定的端口。
+     */
+    @Synchronized
     fun start(): Boolean {
         if (server != null) {
             Log.d(TAG, "Server already running on port $currentPort")
+            lastError = null
             return true
         }
 
+        // 收集每条失败原因，全失败时把第一条真实异常回给设置页显示。
+        var firstFailure: String? = null
         for (i in 0 until MAX_PORT_ATTEMPTS) {
             val port = START_PORT + i
             if (isPortAvailable(port)) {
@@ -82,17 +104,25 @@ object RemoteControlServer {
                         configureRouting()
                     }.start(wait = false)
                     currentPort = port
+                    lastError = null
                     Log.i(TAG, "Remote control server started on port $port")
                     return true
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to start server on port $port", e)
+                } catch (t: Throwable) {
+                    // 关键：Ktor/Netty 在部分机顶盒固件上抛的是 Error/NoClassDefFoundError，
+                    // 不是 Exception。catch (Exception) 抓不到 → 线程静默死亡、服务永远起不来。
+                    val reason = t.message?.take(80) ?: t.javaClass.simpleName
+                    val fail = "$port:${t.javaClass.simpleName}:$reason"
+                    if (firstFailure == null) firstFailure = fail
+                    Log.w(TAG, "Failed to start server on port $port", t)
                 }
             }
         }
-        Log.e(TAG, "Failed to find available port")
+        lastError = firstFailure ?: "no_available_port"
+        Log.e(TAG, "Failed to start server: $lastError")
         return false
     }
 
+    @Synchronized
     fun stop() {
         server?.stop(1000, 2000)
         server = null
@@ -102,7 +132,7 @@ object RemoteControlServer {
     private fun isPortAvailable(port: Int): Boolean {
         return try {
             ServerSocket(port).use { true }
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             false
         }
     }

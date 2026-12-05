@@ -144,6 +144,7 @@ private fun LoginScreenContent(
     val loginButtonFocusRequester = remember { FocusRequester() }
     val subscriptionUrlFocusRequester = remember { FocusRequester() }
     val localLoginButtonFocusRequester = remember { FocusRequester() }
+    val skipButtonFocusRequester = remember { FocusRequester() }
     // 「品牌点」隐秘焦点：登录按钮 down 进入；长按 OK 3 秒触发隐藏模式
     val brandDotFocusRequester = remember { FocusRequester() }
 
@@ -239,6 +240,16 @@ private fun LoginScreenContent(
                 showToast("登录失败：网络异常: ${e.message ?: "未知错误"}")
             }
         }
+    }
+
+    /**
+     * 跳过首次后端设置：持久化跳过标记后按门禁规则离开。
+     * 之后仍可从「设置 → 登录实例」重新进入本页配置，不影响后续登录。
+     */
+    fun handleSkipSetup() {
+        AppDataService.setSetupSkipped(true)
+        showToast("已跳过设置，可在「设置 → 登录实例」中连接后端服务")
+        onLeave()
     }
 
     fun commitLocalMode(parsed: SubscriptionService.ParsedSubscription, url: String, clearAll: Boolean) {
@@ -355,6 +366,7 @@ private fun LoginScreenContent(
                     onClick = { handleLocalModeLogin() },
                     modifier = Modifier.focusRequester(localLoginButtonFocusRequester),
                     upFocusRequester = subscriptionUrlFocusRequester,
+                    downFocusRequester = if (isGate) skipButtonFocusRequester else null,
                     leftFocusRequester = brandDotFocusRequester,
                 )
             } else {
@@ -414,8 +426,21 @@ private fun LoginScreenContent(
                     onClick = { handleLogin() },
                     modifier = Modifier.focusRequester(loginButtonFocusRequester),
                     upFocusRequester = passwordFocusRequester,
+                    downFocusRequester = if (isGate) skipButtonFocusRequester else null,
                     // 暗门：登录按钮 ← 跳到左下角的品牌点（按钮在右、点在左，方向语义匹配）
                     leftFocusRequester = brandDotFocusRequester
+                )
+            }
+
+            // 首次启动门禁：允许跳过设置先进 App，之后从「设置 → 登录实例」再配置后端。
+            // 仅门禁场景显示——从设置页进入的登录页不需要跳过（按返回即可）。
+            if (isGate) {
+                Spacer(modifier = Modifier.height(14.dp))
+                SkipSetupButton(
+                    onClick = { handleSkipSetup() },
+                    modifier = Modifier.focusRequester(skipButtonFocusRequester),
+                    upFocusRequester = if (isLocalMode) localLoginButtonFocusRequester else loginButtonFocusRequester,
+                    leftFocusRequester = brandDotFocusRequester,
                 )
             }
         }
@@ -579,6 +604,54 @@ private fun LoginButton(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 color = textColor
+            )
+        }
+    }
+}
+
+/**
+ * 跳过设置按钮：次要层级，视觉上明显弱于「登录」，但焦点态清晰可见。
+ * 焦点路径：登录按钮 down → 此处；up → 登录按钮；left → 品牌点暗门。
+ */
+@Composable
+private fun SkipSetupButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    upFocusRequester: FocusRequester? = null,
+    leftFocusRequester: FocusRequester? = null,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .focusProperties {
+                if (upFocusRequester != null) up = upFocusRequester
+                if (leftFocusRequester != null) left = leftFocusRequester
+                else left = FocusRequester.Cancel
+                right = FocusRequester.Cancel
+                down = FocusRequester.Cancel
+            }
+            .onFocusChanged { isFocused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(12.dp)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color(0x14FFFFFF),
+            focusedContainerColor = Color(0x33FFFFFF)
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "跳过设置，先进入应用",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal,
+                color = if (isFocused) Color.White else TextGray
             )
         }
     }

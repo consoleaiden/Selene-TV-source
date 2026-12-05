@@ -21,6 +21,8 @@ object AppDataService {
     private const val KEY_PASSWORD = "password"
     private const val KEY_COOKIES = "cookies"
     private const val KEY_HAS_LOGIN = "has_login"
+    /** 用户主动跳过首次后端设置：允许先进 App，后续从设置页再配置。 */
+    private const val KEY_SETUP_SKIPPED = "setup_skipped"
     private const val KEY_DOUBAN_DATA_SOURCE = "douban_data_source"
     private const val KEY_DOUBAN_IMAGE_SOURCE = "douban_image_source"
     private const val KEY_BANGUMI_DATA_SOURCE = "bangumi_data_source"
@@ -175,6 +177,7 @@ object AppDataService {
             .putString(KEY_PASSWORD, password)
             .putString(KEY_COOKIES, cookies)
             .putBoolean(KEY_HAS_LOGIN, true)
+            .putBoolean(KEY_SETUP_SKIPPED, false)
             .apply()
     }
 
@@ -245,6 +248,19 @@ object AppDataService {
             .apply()
     }
 
+    // ==================== 首次启动后端设置门禁 ====================
+
+    /**
+     * 是否跳过首次后端设置（同步读，供启动路由判断）。
+     * 未登录且未跳过 → 强制进登录页；跳过或登录过 → 直接进首页。
+     */
+    fun isSetupSkippedSync(): Boolean = prefs.getBoolean(KEY_SETUP_SKIPPED, false)
+
+    /** 标记「已跳过首次设置」。登录成功后自动清除，使门禁状态与登录态一致。 */
+    fun setSetupSkipped(skipped: Boolean) {
+        prefs.edit().putBoolean(KEY_SETUP_SKIPPED, skipped).apply()
+    }
+
     /**
      * 用户数据模型
      */
@@ -285,7 +301,10 @@ object AppDataService {
      * 保存本地模式开关；同步更新内存缓存。
      */
     suspend fun saveIsLocalMode(isLocalMode: Boolean) = withContext(Dispatchers.IO) {
-        prefs.edit().putBoolean(KEY_IS_LOCAL_MODE, isLocalMode).apply()
+        prefs.edit()
+            .putBoolean(KEY_IS_LOCAL_MODE, isLocalMode)
+            .putBoolean(KEY_SETUP_SKIPPED, false)
+            .apply()
         isLocalModeCache = isLocalMode
     }
 

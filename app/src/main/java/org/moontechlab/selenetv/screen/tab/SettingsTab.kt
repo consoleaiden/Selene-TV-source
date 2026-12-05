@@ -316,34 +316,47 @@ fun SettingsTab(
         coroutineScope.launch {
             remoteSelfTest = "检测中…"
             val ok = withContext(Dispatchers.IO) {
+                var running = false
+                var port = org.moontechlab.selenetv.server.RemoteControlServer.getPort()
+                var pingOk = false
                 try {
                     if (!org.moontechlab.selenetv.server.RemoteControlServer.isRunning()) {
                         org.moontechlab.selenetv.server.RemoteControlServer.start()
                     }
-                    val running = org.moontechlab.selenetv.server.RemoteControlServer.isRunning()
-                    val port = org.moontechlab.selenetv.server.RemoteControlServer.getPort()
+                    running = org.moontechlab.selenetv.server.RemoteControlServer.isRunning()
+                    port = org.moontechlab.selenetv.server.RemoteControlServer.getPort()
+                    if (running) {
+                        val conn = (java.net.URL("http://127.0.0.1:$port/api/ping").openConnection()
+                            as java.net.HttpURLConnection).apply {
+                            connectTimeout = 3000
+                            readTimeout = 3000
+                        }
+                        val body = try {
+                            conn.inputStream.bufferedReader().use { it.readText() }
+                        } finally {
+                            conn.disconnect()
+                        }
+                        pingOk = conn.responseCode == 200 && body.contains("pong")
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("SettingsTab", "remote self-test failed: ${t.message}", t)
+                } finally {
+                    // 状态刷新放在 finally：即使 ping 抛异常，界面也拿到真实运行态，避免误报「未启动」。
                     withContext(Dispatchers.Main) {
                         remoteServerRunning = running
                         remoteServerPort = port
                     }
-                    if (!running) return@withContext false
-                    val conn = (java.net.URL("http://127.0.0.1:$port/api/ping").openConnection()
-                        as java.net.HttpURLConnection).apply {
-                        connectTimeout = 3000
-                        readTimeout = 3000
-                    }
-                    val body = try {
-                        conn.inputStream.bufferedReader().use { it.readText() }
-                    } finally {
-                        conn.disconnect()
-                    }
-                    conn.responseCode == 200 && body.contains("pong")
-                } catch (e: Exception) {
-                    android.util.Log.w("SettingsTab", "remote self-test failed: ${e.message}")
-                    false
                 }
+                running && pingOk
             }
-            remoteSelfTest = if (ok) "正常" else "失败"
+            // 失败原因直接回显：真机顶盒大多没有 adb，用户能从屏幕上看到具体异常，
+            // 不必连电脑抓 logcat 才知道是端口占用还是 Netty 加载失败。
+            val err = org.moontechlab.selenetv.server.RemoteControlServer.getLastErrorBrief()
+            remoteSelfTest = when {
+                ok -> "正常"
+                err != null -> "失败 · ${err.take(90)}"
+                else -> "失败 · 回环 ping 无响应"
+            }
         }
     }
 
@@ -496,7 +509,10 @@ fun SettingsTab(
                 // 遥控服务状态：显示是否运行与实际端口（端口冲突时会自动顺延，这里展示真实端口）
                 SettingRow(
                     label = "遥控服务",
-                    value = if (remoteServerRunning) "运行中 · 端口 $remoteServerPort" else "未启动",
+                    value = if (remoteServerRunning) "运行中 · 端口 $remoteServerPort" else {
+                        val brief = org.moontechlab.selenetv.server.RemoteControlServer.getLastErrorBrief()
+                        if (brief.isNullOrEmpty()) "未启动" else "未启动 · ${brief.take(48)}"
+                    },
                     onClick = { runRemoteSelfTest() },
                     modifier = Modifier.focusRequester(remoteServiceFocusRequester)
                 )
@@ -1778,12 +1794,12 @@ private fun RemoteControlQrCode(
             // 服务状态行：服务未起 / 自检失败时用醒目颜色，避免用户拿着一个打不开的地址反复试
             Text(
                 text = when {
-                    !serverRunning -> "⚠ 遥控服务未启动，点击右侧「遥控服务自检」重试"
-                    selfTest == "失败" -> "⚠ 遥控服务自检失败，请返回重试或重启应用"
+                    !serverRunning -> "⚠ 遥控服务未启动 · $selfTest"
+                    selfTest.startsWith("失败") -> "⚠ $selfTest"
                     else -> "服务状态：运行中 · 自检${if (selfTest.isEmpty()) "中…" else selfTest}"
                 },
                 fontSize = 13.sp,
-                color = if (!serverRunning || selfTest == "失败") Color(0xFFFF6B6B) else Color(0xFF5AD07A)
+                color = if (!serverRunning || selfTest.startsWith("失败")) Color(0xFFFF6B6B) else Color(0xFF5AD07A)
             )
 
             Spacer(modifier = Modifier.height(6.dp))

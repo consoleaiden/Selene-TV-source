@@ -23,9 +23,13 @@ import org.moontechlab.selenetv.ui.MoonToastHost
 fun AppNavHost() {
     val navController = rememberNavController()
 
-    // 未登录时直接以登录页作为启动首屏（强制登录），已登录则进首页
+    // 首次启动强制进入后端服务设置（登录页即门禁）；用户主动「跳过设置」后可直接进首页，
+    // 之后从设置页再进登录页配置。跳过状态持久化，登录/进入本地模式成功时自动清除。
     val startDestination = remember {
-        if (AppDataService.isLoggedInSync() || AppDataService.isLocalModeSync()) HomeRoute else LoginRoute
+        if (AppDataService.isLoggedInSync() ||
+            AppDataService.isLocalModeSync() ||
+            AppDataService.isSetupSkippedSync()
+        ) HomeRoute else LoginRoute
     }
 
     Box(modifier = Modifier.fillMaxSize()) {

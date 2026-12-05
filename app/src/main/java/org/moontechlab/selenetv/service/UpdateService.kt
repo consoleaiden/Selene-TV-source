@@ -15,8 +15,10 @@ import java.io.File
  */
 object UpdateService {
     private const val TAG = "UpdateService"
+    /** 发布页：https://github.com/consoleaiden/Selene-TV-source/releases
+     *  检查更新走其对应的 GitHub Releases API（读同一个发布页的最新 tag 与 APK 资产）。 */
     private const val LATEST_URL =
-        "https://api.github.com/repos/MoonTechLab/Selene-TV/releases/latest"
+        "https://api.github.com/repos/consoleaiden/Selene-TV-source/releases/latest"
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
